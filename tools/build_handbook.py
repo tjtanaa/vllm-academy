@@ -1,26 +1,43 @@
-"""Build a Markdown handbook; --html also builds an offline HTML reader.
+"""Build the vLLM Academy handbook from the course Markdown files.
 
-HTML rendering requires Mistune 3.x. Core teaching tests do not depend on it.
+Examples:
+  python tools/build_handbook.py           write HANDBOOK.md
+  python tools/build_handbook.py --html    also write START_HERE.html
+  python tools/build_handbook.py --serve   preview in a browser; reloads on save
+
+The HTML output needs Mistune 3.x (pip install 'mistune>=3,<4').
+The core teaching tests do not depend on it.
 """
 from pathlib import Path
 import argparse
 import html
+import http.server
 import json
-import re
+import threading
+import time
+import webbrowser
 
 ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / 'maintainers/chapter-manifest.json'
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--html', action='store_true', help='Also render the standalone HTML handbook')
-    args = parser.parse_args()
-    manifest = json.loads((ROOT / 'maintainers/chapter-manifest.json').read_text())
+class MissingRenderer(RuntimeError):
+    """HTML was requested but Mistune is not installed."""
+
+def load_sections() -> list[tuple[str, str, str]]:
+    """(anchor id, title, source path) for every handbook section, in order."""
+    manifest = json.loads(MANIFEST.read_text())
     sections = [('course-plan', 'Course blueprint', 'COURSE_BLUEPRINT.md'),
                 ('curriculum', 'Curriculum and learning routes', 'SYLLABUS.md')]
     sections += [(f'lesson-{i:02d}', row['title'], row['path']) for i, row in enumerate(manifest)]
     sections += [('reading', 'Primary-source reading guide', 'READING_GUIDE.md'),
                  ('evidence', 'Version and evidence policy', 'VERSION_POLICY.md'),
                  ('references', 'References and provenance', 'REFERENCES.md')]
+    return sections
+
+def build(html_out: bool) -> dict:
+    """Write HANDBOOK.md, and START_HERE.html if html_out. Returns a summary."""
+    sections = load_sections()
+    chapters = sum(sid.startswith('lesson-') for sid,_,_ in sections)
     intro = '''# vLLM Academy · Learning handbook
 
 **Understand inference. Build a small engine. Read real vLLM. Make a useful contribution.**
@@ -35,12 +52,12 @@ The tiny engine is CPU-tested. It uses random weights, sequential execution and 
     for sid,title,path in sections:
         text += f'\n---\n\n<a id="{sid}"></a>\n\n' + (ROOT/path).read_text() + '\n'
     (ROOT/'HANDBOOK.md').write_text(text)
-    if not args.html:
-        return
+    if not html_out:
+        return {'handbook':'HANDBOOK.md','chapters':chapters}
     try:
         import mistune
     except ImportError:
-        parser.exit(2, 'Markdown built. HTML requires Mistune 3.x; install the optional docs dependency.\n')
+        raise MissingRenderer('Markdown built. HTML requires Mistune 3.x; install the optional docs dependency.') from None
     md = mistune.create_markdown(plugins=['table'], escape=True)
     mapping = {path: '#'+sid for sid,_,path in sections}
     nav = ''.join(f'<a href="#{sid}">{html.escape(title)}</a>' for sid,title,_ in sections)
@@ -63,7 +80,107 @@ a{color:var(--accent);text-decoration-thickness:1px;text-underline-offset:3px}as
 <main><header class="hero"><div class="eyebrow">An independent engineering course</div><h1>From first token<br>to first useful contribution.</h1><p class="subtitle">Understand inference. Build a small engine. Read real vLLM. Learn to prove that an optimization is correct.</p><div class="stats"><div class="stat"><b>12</b><span>CORE LESSON DRAFTS</span></div><div class="stat"><b>6</b><span>ADVANCED WORKSHOP BRIEFS</span></div><div class="stat"><b>30</b><span>BASELINE CPU TESTS</span></div></div><div class="notice"><strong>Read the evidence boundary.</strong> The tiny engine is CPU-tested, with random weights and serial execution. CUDA and ROCm serving recipes remain unverified on hardware. Production source reading is pinned to vLLM v0.29.0; it is not a runtime validation claim. Human instructional review is pending.</div></header>
 {body}<footer>Phase 1 materials from the original course seed. Original materials inspired by the learning progression of zero-to-sglang. No official affiliation or endorsement is implied. Source code, tests, templates and instructor notes are included in the accompanying repository archive.</footer></main></body></html>'''
     (ROOT/'START_HERE.html').write_text(page)
-    print(json.dumps({'handbook':'HANDBOOK.md','html':'START_HERE.html','chapters':len(manifest),'renderer':mistune.__version__}))
+    return {'handbook':'HANDBOOK.md','html':'START_HERE.html','chapters':chapters,'renderer':mistune.__version__}
+
+# --- --serve: local preview with live reload -------------------------------
+
+# Added to the page only when --serve sends it; START_HERE.html on disk is unchanged.
+RELOAD_SCRIPT = '''<script>
+(() => {
+  // Poll the build version and reload the page when it changes.
+  let seen = null;
+  setInterval(async () => {
+    try {
+      const version = await (await fetch('/__version', {cache: 'no-store'})).text();
+      if (seen !== null && version !== seen) location.reload();
+      seen = version;
+    } catch (e) {}  // server restarting; try again on the next tick
+  }, 700);
+})();
+</script>
+'''
+
+class PreviewHandler(http.server.SimpleHTTPRequestHandler):
+    """Serves the repo, with the reload script added to the handbook page."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(ROOT), **kwargs)
+
+    def do_GET(self):
+        path = self.path.split('?', 1)[0]
+        if path == '/__version':
+            self.send_bytes(str(self.server.build_version).encode(), 'text/plain')
+        elif path in ('/', '/START_HERE.html'):
+            page = (ROOT/'START_HERE.html').read_text().replace('</body>', RELOAD_SCRIPT + '</body>', 1)
+            self.send_bytes(page.encode(), 'text/html; charset=utf-8')
+        else:
+            super().do_GET()
+
+    def send_bytes(self, data: bytes, content_type: str) -> None:
+        self.send_response(200)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):  # keep the console for rebuild messages
+        pass
+
+def source_mtimes() -> dict[Path, float]:
+    """Modification times of every source file, so the watcher can spot edits."""
+    try:
+        files = [MANIFEST] + [ROOT/path for _,_,path in load_sections()]
+    except (OSError, ValueError):  # manifest missing or mid-edit: watch just it
+        files = [MANIFEST]
+    return {f: f.stat().st_mtime if f.exists() else 0.0 for f in files}
+
+def serve(port: int) -> None:
+    build(html_out=True)
+    try:
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', port), PreviewHandler)
+    except OSError:  # port taken: let the OS pick a free one
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), PreviewHandler)
+    server.build_version = 1
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f'http://127.0.0.1:{server.server_address[1]}/'
+    print(f'Serving handbook at {url}  (Ctrl+C to stop)')
+    webbrowser.open(url)
+
+    seen = source_mtimes()
+    try:
+        while True:
+            time.sleep(0.5)
+            current = source_mtimes()
+            if current == seen:
+                continue
+            seen = current
+            stamp = time.strftime('[%H:%M:%S]')
+            try:
+                build(html_out=True)
+            except Exception as exc:  # keep serving; fix the file and save again
+                print(stamp, f'build failed: {exc!r}')
+                continue
+            server.build_version += 1
+            print(stamp, 'rebuilt')
+    except KeyboardInterrupt:
+        print()
+    finally:
+        server.shutdown()
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--html', action='store_true', help='Also render the standalone HTML handbook')
+    parser.add_argument('--serve', action='store_true', help='Serve locally, open a browser, rebuild and live-reload on changes (implies --html)')
+    parser.add_argument('--port', type=int, default=8000, help='Port for --serve (default 8000; falls back to a free port)')
+    args = parser.parse_args()
+    try:
+        if args.serve:
+            serve(args.port)
+        else:
+            print(json.dumps(build(html_out=args.html)))
+    except MissingRenderer as exc:
+        parser.exit(2, f'{exc}\n')
 
 if __name__ == '__main__':
     main()

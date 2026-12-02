@@ -66,7 +66,7 @@ tools/              Offline handbook builder
 
 Read [the roadmap](ROADMAP.md), [version policy](VERSION_POLICY.md), and [contribution guide](CONTRIBUTING.md). English lessons are included; [繁體中文入口](README_zh-TW.md) is a landing page, not a full translation.
 
-Generate the optional offline handbook locally with `python -m pip install 'mistune>=3,<4'` followed by `python tools/build_handbook.py --html`. Generated `HANDBOOK.md` and `START_HERE.html` are not source-of-truth course files.
+Generate the optional offline handbook locally with `python -m pip install 'mistune>=3,<4'` followed by `python tools/build_handbook.py --html` (or use `--serve` for a local live-reloading preview that opens in your browser). Generated `HANDBOOK.md` and `START_HERE.html` are not source-of-truth course files.
 
 ## Evidence and publication status
 

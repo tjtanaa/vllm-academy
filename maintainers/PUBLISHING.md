@@ -19,6 +19,8 @@ python tools/build_handbook.py
 # Optional HTML renderer in your separate documentation environment:
 python -m pip install 'mistune>=3,<4'
 python tools/build_handbook.py --html
+# Or serve locally with live reload while you edit chapters:
+python tools/build_handbook.py --serve   # optional: --port 8000
 ```
 
 For a simple static-site release, use the generated HTML as your site's index page under your chosen hosting workflow. Keep the downloadable repository archive alongside it and identify the release/source pin. Hosting configuration is a separate opt-in task; this bootstrap does not configure Pages or change repository permissions.
