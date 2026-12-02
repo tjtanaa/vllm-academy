@@ -10,7 +10,7 @@ The Markdown tree works directly in a GitHub repository. `README.md` links to th
 
 ## Offline reader and simple static website
 
-`START_HERE.html` is a standalone reading copy with its CSS embedded and no JavaScript or external font/CDN dependency. It contains the course plan and all lessons, not the executable source files or instructor templates. Opening it locally does not install packages or contact a model service.
+`build/handbook/START_HERE.html` is a standalone reading copy with its CSS embedded and no JavaScript or external font/CDN dependency. It contains the course plan and all lessons, not the executable source files or instructor templates. Opening it locally does not install packages or contact a model service.
 
 Rebuild after editing chapters:
 

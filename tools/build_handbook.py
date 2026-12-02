@@ -1,8 +1,8 @@
 """Build the vLLM Academy handbook from the course Markdown files.
 
 Examples:
-  python tools/build_handbook.py           write HANDBOOK.md
-  python tools/build_handbook.py --html    also write START_HERE.html
+  python tools/build_handbook.py           write build/handbook/HANDBOOK.md
+  python tools/build_handbook.py --html    also write build/handbook/START_HERE.html
   python tools/build_handbook.py --serve   preview in a browser; reloads on save
 
 The HTML output needs Mistune 3.x (pip install 'mistune>=3,<4').
@@ -13,12 +13,15 @@ import argparse
 import html
 import http.server
 import json
+import os
+import re
 import threading
 import time
 import webbrowser
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'maintainers/chapter-manifest.json'
+OUT = ROOT / 'build/handbook'  # generated output only; safe to delete
 
 class MissingRenderer(RuntimeError):
     """HTML was requested but Mistune is not installed."""
@@ -34,8 +37,24 @@ def load_sections() -> list[tuple[str, str, str]]:
                  ('references', 'References and provenance', 'REFERENCES.md')]
     return sections
 
+def rel(path: Path) -> str:
+    return path.relative_to(ROOT).as_posix()
+
+def relink(target: str, source: str) -> str:
+    """Rewrite a link from a source file so it still works from OUT.
+
+    Only links that point at a real repo file are touched; URLs, anchors and
+    anything that does not resolve (e.g. text inside code samples) are kept.
+    """
+    if target.startswith(('#', '/')) or '://' in target or target.startswith('mailto:'):
+        return target
+    resolved = (ROOT/source).parent / target
+    if not resolved.exists():
+        return target
+    return Path(os.path.relpath(resolved, OUT)).as_posix()
+
 def build(html_out: bool) -> dict:
-    """Write HANDBOOK.md, and START_HERE.html if html_out. Returns a summary."""
+    """Write OUT/HANDBOOK.md, and OUT/START_HERE.html if html_out. Returns a summary."""
     sections = load_sections()
     chapters = sum(sid.startswith('lesson-') for sid,_,_ in sections)
     intro = '''# vLLM Academy · Learning handbook
@@ -50,10 +69,12 @@ The tiny engine is CPU-tested. It uses random weights, sequential execution and 
     toc = '\n'.join(f'- [{title}](#{sid})' for sid,title,_ in sections)
     text = intro + '## Contents\n\n' + toc + '\n\n'
     for sid,title,path in sections:
-        text += f'\n---\n\n<a id="{sid}"></a>\n\n' + (ROOT/path).read_text() + '\n'
-    (ROOT/'HANDBOOK.md').write_text(text)
+        source = re.sub(r'\]\(([^)\s]+)\)', lambda m: f'](' + relink(m[1], path) + ')', (ROOT/path).read_text())
+        text += f'\n---\n\n<a id="{sid}"></a>\n\n' + source + '\n'
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT/'HANDBOOK.md').write_text(text)
     if not html_out:
-        return {'handbook':'HANDBOOK.md','chapters':chapters}
+        return {'handbook':rel(OUT/'HANDBOOK.md'),'chapters':chapters}
     try:
         import mistune
     except ImportError:
@@ -66,6 +87,7 @@ The tiny engine is CPU-tested. It uses random weights, sequential execution and 
         rendered = md((ROOT/path).read_text())
         for old,new in mapping.items():
             rendered = rendered.replace(f'href="{old}"', f'href="{new}"')
+        rendered = re.sub(r'(href|src)="([^"]+)"', lambda m: f'{m[1]}="{relink(m[2], path)}"', rendered)
         body += f'<section id="{sid}" class="chapter">{rendered}</section>\n'
     css = '''
 :root {--ink:#192d37;--muted:#566773;--accent:#086e65;--paper:#fcfcfa;--line:#dce5e5;--nav:#142c36;}
@@ -79,12 +101,12 @@ a{color:var(--accent);text-decoration-thickness:1px;text-underline-offset:3px}as
 <aside aria-label="Handbook navigation"><strong>vLLM Academy</strong><small>PHASE 1 LEARNING HANDBOOK</small>{nav}</aside>
 <main><header class="hero"><div class="eyebrow">An independent engineering course</div><h1>From first token<br>to first useful contribution.</h1><p class="subtitle">Understand inference. Build a small engine. Read real vLLM. Learn to prove that an optimization is correct.</p><div class="stats"><div class="stat"><b>12</b><span>CORE LESSON DRAFTS</span></div><div class="stat"><b>6</b><span>ADVANCED WORKSHOP BRIEFS</span></div><div class="stat"><b>30</b><span>BASELINE CPU TESTS</span></div></div><div class="notice"><strong>Read the evidence boundary.</strong> The tiny engine is CPU-tested, with random weights and serial execution. CUDA and ROCm serving recipes remain unverified on hardware. Production source reading is pinned to vLLM v0.29.0; it is not a runtime validation claim. Human instructional review is pending.</div></header>
 {body}<footer>Phase 1 materials from the original course seed. Original materials inspired by the learning progression of zero-to-sglang. No official affiliation or endorsement is implied. Source code, tests, templates and instructor notes are included in the accompanying repository archive.</footer></main></body></html>'''
-    (ROOT/'START_HERE.html').write_text(page)
-    return {'handbook':'HANDBOOK.md','html':'START_HERE.html','chapters':chapters,'renderer':mistune.__version__}
+    (OUT/'START_HERE.html').write_text(page)
+    return {'handbook':rel(OUT/'HANDBOOK.md'),'html':rel(OUT/'START_HERE.html'),'chapters':chapters,'renderer':mistune.__version__}
 
 # --- --serve: local preview with live reload -------------------------------
 
-# Added to the page only when --serve sends it; START_HERE.html on disk is unchanged.
+# Added to the page only when --serve sends it; the file on disk is unchanged.
 RELOAD_SCRIPT = '''<script>
 (() => {
   // Poll the build version and reload the page when it changes.
@@ -100,6 +122,8 @@ RELOAD_SCRIPT = '''<script>
 </script>
 '''
 
+HANDBOOK_URL = '/' + rel(OUT/'START_HERE.html')
+
 class PreviewHandler(http.server.SimpleHTTPRequestHandler):
     """Serves the repo, with the reload script added to the handbook page."""
 
@@ -110,8 +134,12 @@ class PreviewHandler(http.server.SimpleHTTPRequestHandler):
         path = self.path.split('?', 1)[0]
         if path == '/__version':
             self.send_bytes(str(self.server.build_version).encode(), 'text/plain')
-        elif path in ('/', '/START_HERE.html'):
-            page = (ROOT/'START_HERE.html').read_text().replace('</body>', RELOAD_SCRIPT + '</body>', 1)
+        elif path == '/':  # redirect so the page's relative links resolve from OUT
+            self.send_response(302)
+            self.send_header('Location', HANDBOOK_URL)
+            self.end_headers()
+        elif path == HANDBOOK_URL:
+            page = (OUT/'START_HERE.html').read_text().replace('</body>', RELOAD_SCRIPT + '</body>', 1)
             self.send_bytes(page.encode(), 'text/html; charset=utf-8')
         else:
             super().do_GET()
