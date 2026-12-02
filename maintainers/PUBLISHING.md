@@ -19,6 +19,8 @@ python tools/build_handbook.py
 # Optional HTML renderer in your separate documentation environment:
 python -m pip install 'mistune>=3,<4'
 python tools/build_handbook.py --html
+# Build the HTML and open it in your browser:
+python tools/build_handbook.py --open
 # Or serve locally with live reload while you edit chapters:
 python tools/build_handbook.py --serve   # optional: --port 8000
 ```

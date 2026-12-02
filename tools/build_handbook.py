@@ -3,6 +3,7 @@
 Examples:
   python tools/build_handbook.py           write build/handbook/HANDBOOK.md
   python tools/build_handbook.py --html    also write build/handbook/START_HERE.html
+  python tools/build_handbook.py --open    write the HTML and open it in a browser
   python tools/build_handbook.py --serve   preview in a browser; reloads on save
 
 The HTML output needs Mistune 3.x (pip install 'mistune>=3,<4').
@@ -199,6 +200,7 @@ def serve(port: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--html', action='store_true', help='Also render the standalone HTML handbook')
+    parser.add_argument('--open', action='store_true', help='Open the HTML handbook in a browser after building (implies --html)')
     parser.add_argument('--serve', action='store_true', help='Serve locally, open a browser, rebuild and live-reload on changes (implies --html)')
     parser.add_argument('--port', type=int, default=8000, help='Port for --serve (default 8000; falls back to a free port)')
     args = parser.parse_args()
@@ -206,7 +208,9 @@ def main() -> None:
         if args.serve:
             serve(args.port)
         else:
-            print(json.dumps(build(html_out=args.html)))
+            print(json.dumps(build(html_out=args.html or args.open)))
+            if args.open:
+                webbrowser.open((OUT/'START_HERE.html').as_uri())
     except MissingRenderer as exc:
         parser.exit(2, f'{exc}\n')
 
